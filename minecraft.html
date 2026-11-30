@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Блочный мир</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #121820;
+      color: #fff;
+      font: 14px system-ui, sans-serif;
+    }
+    #game { display: block; width: 100vw; height: 100vh; image-rendering: pixelated; }
+    #hud {
+      position: fixed; inset: 0; pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between;
+      padding: 16px; text-shadow: 1px 2px #222;
+    }
+    #top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+    #help, #status {
+      background: #111a; padding: 10px 12px; border: 1px solid #ffffff40;
+      border-radius: 5px; line-height: 1.55;
+    }
+    #crosshair {
+      position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%);
+      font: bold 22px monospace; color: white;
+    }
+    #bottom { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    #message { min-height: 20px; font-weight: 700; }
+    #hotbar { display: flex; gap: 5px; padding: 5px; background: #111b; border: 2px solid #ffffff70; }
+    .slot {
+      width: 48px; height: 48px; display: grid; place-items: center;
+      border: 2px solid #ffffff50; background: #3339; font-size: 11px;
+      text-align: center; padding: 2px;
+    }
+    .slot.selected { border-color: white; background: #ffffff35; }
+    #start {
+      position: fixed; inset: 0; display: grid; place-items: center;
+      background: #0009; z-index: 2;
+    }
+    #start button {
+      color: white; background: #4b8b35; border: 2px solid #c4e8a2;
+      padding: 14px 25px; font: bold 18px system-ui; cursor: pointer;
+    }
+    #start button:hover { background: #5ca943; }
+    @media (max-width: 600px) {
+      #help { max-width: 70vw; font-size: 12px; }
+      .slot { width: 39px; height: 42px; }
+      #hud { padding: 8px; }
+    }
+  </style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div id="hud">
+    <div id="top">
+      <div id="help">
+        WASD — движение · мышь — обзор<br>
+        ЛКМ — сломать · ПКМ — поставить<br>
+        1–5 или колесо — выбрать блок · Esc — пауза
+      </div>
+      <div id="status">Блочный мир</div>
+    </div>
+    <div id="crosshair">+</div>
+    <div id="bottom">
+      <div id="message"></div>
+      <div id="hotbar"></div>
+    </div>
+  </div>
+  <div id="start"><button>Начать игру</button></div>
+
+  <script>
+    (() => {
+      const canvas = document.querySelector("#game");
+      const ctx = canvas.getContext("2d");
+      const overlay = document.querySelector("#start");
+      const button = overlay.querySelector("button");
+      const message = document.querySelector("#message");
+      const status = document.querySelector("#status");
+      const hotbar = document.querySelector("#hotbar");
+
+      const SIZE = 32, REACH = 6;
+      const materials = [
+        { name: "Трава", top: "#69aa42", side: "#765235" },
+        { name: "Земля", top: "#95683f", side: "#805533" },
+        { name: "Камень", top: "#858b8b", side: "#686e70" },
+        { name: "Дерево", top: "#a67743", side: "#80512e" },
+        { name: "Листва", top: "#43833a", side: "#32672e" }
+      ];
+      const world = new Map();
+      const key = (x,y,z) => `${x},${y},${z}`;
+      const get = (x,y,z) => world.get(key(x,y,z));
+      const set = (x,y,z,t) => t == null ? world.delete(key(x,y,z)) : world.set(key(x,y,z), t);
+      let selected = 0, yaw = 0, pitch = 0, started = false, lastTime = 0;
+      let jump = 0, vy = 0;
+      const player = { x: 0.5, y: 4, z: 0.5, height: 1.75, speed: 5 };
+
+      function terrainHeight(x,z) {
+        return Math.floor(3 + Math.sin(x * 0.18) * 1.5 + Math.cos(z * 0.16) * 1.2
+          + Math.sin((x + z) * 0.09));
+      }
+
+      function generateWorld() {
+        for (let x = -24; x <= 24; x++) {
+          for (let z = -24; z <= 24; z++) {
+            const h = terrainHeight(x,z);
+            for (let y = -3; y <= h; y++) {
+              set(x,y,z, y === h ? 0 : y > h - 3 ? 1 : 2);
+            }
+            if ((Math.abs(x * 17 + z * 31) % 97) === 0 && Math.abs(x) > 3) {
+              for (let y = h + 1; y <= h + 3; y++) set(x,y,z,3);
+              for (let dx = -2; dx <= 2; dx++) {
+                for (let dz = -2; dz <= 2; dz++) {
+                  for (let dy = 2; dy <= 4; dy++) {
+                    if (Math.abs(dx) + Math.abs(dz) + Math.abs(dy - 3) < 5 && !get(x+dx,h+dy,z+dz))
+                      set(x+dx,h+dy,z+dz,4);
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+
+      function resize() {
+        const dpr = Math.min(devicePixelRatio || 1, 2);
+        canvas.width = Math.floor(innerWidth * dpr);
+        canvas.height = Math.floor(innerHeight * dpr);
+        ctx.setTransform(dpr,0,0,dpr,0,0);
+      }
+      addEventListener("resize", resize);
+      resize();
+      generateWorld();
+
+      function project(x,y,z) {
+        const dx = x - player.x, dy = y - (player.y + jump), dz = z - player.z;
+        const sin = Math.sin(yaw), cos = Math.cos(yaw);
+        const rx = dx * cos - dz * sin;
+        const rz = dx * sin + dz * cos;
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const ry = dy * cp - rz * sp;
+        const depth = dy * sp + rz * cp;
+        if (depth <= 0.08) return null;
+        const focal = Math.min(innerWidth, innerHeight) * 0.9;
+        return { x: innerWidth/2 + rx * focal/depth, y: innerHeight/2 - ry * focal/depth, depth, focal };
+      }
+
+      function blockVisible(x,y,z) {
+        return !get(x+1,y,z) || !get(x-1,y,z) || !get(x,y+1,z)
+          || !get(x,y-1,z) || !get(x,y,z+1) || !get(x,y,z-1);
+      }
+
+      function drawBlock(x,y,z,type) {
+        const corners = [
+          [x,y,z],[x+1,y,z],[x+1,y,z+1],[x,y,z+1],
+          [x,y+1,z],[x+1,y+1,z],[x+1,y+1,z+1],[x,y+1,z+1]
+        ].map(p => project(...p));
+        if (corners.some(p => !p)) return;
+        const mat = materials[type];
+        const faces = [
+          { ids:[4,5,6,7], color:mat.top },
+          { ids:[0,1,5,4], color:shade(mat.side,0.84) },
+          { ids:[1,2,6,5], color:shade(mat.side,0.72) },
+          { ids:[2,3,7,6], color:shade(mat.side,0.9) },
+          { ids:[3,0,4,7], color:shade(mat.side,0.78) }
+        ];
+        for (const face of faces) {
+          const pts = face.ids.map(i => corners[i]);
+          const centerX = pts.reduce((n,p)=>n+p.x,0)/4;
+          if (face.ids[0] === 4 && corners[4].y > corners[0].y) continue;
+          ctx.beginPath();
+          ctx.moveTo(pts[0].x,pts[0].y);
+          for (let i=1;i<4;i++) ctx.lineTo(pts[i].x,pts[i].y);
+          ctx.closePath();
+          ctx.fillStyle = face.color;
+          ctx.fill();
+          ctx.strokeStyle = "#18201855";
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          void centerX;
+        }
+      }
+      function shade(hex,factor) {
+        const n = parseInt(hex.slice(1),16);
+        return `rgb(${Math.round((n>>16)*factor)},${Math.round(((n>>8)&255)*factor)},${Math.round((n&255)*factor)})`;
+      }
+
+      function render() {
+        const sky = ctx.createLinearGradient(0,0,0,innerHeight);
+        sky.addColorStop(0,"#73b9df"); sky.addColorStop(1,"#d7e5c4");
+        ctx.fillStyle = sky; ctx.fillRect(0,0,innerWidth,innerHeight);
+        const visible = [];
+        for (const [k,type] of world) {
+          const [x,y,z] = k.split(",").map(Number);
+          const d = Math.hypot(x-player.x,y-player.y,z-player.z);
+          if (d < 25 && blockVisible(x,y,z)) visible.push({x,y,z,type,d});
+        }
+        visible.sort((a,b)=>b.d-a.d);
+        for (const b of visible) drawBlock(b.x,b.y,b.z,b.type);
+        status.textContent = `X ${player.x.toFixed(1)} · Y ${(player.y+jump).toFixed(1)} · Z ${player.z.toFixed(1)}`;
+        requestAnimationFrame(render);
+      }
+
+      function raycast() {
+        const sin = Math.sin(yaw), cos = Math.cos(yaw);
+        const cp = Math.cos(pitch), sp = Math.sin(pitch);
+        const dir = { x: sin*cp, y: sp, z: cos*cp };
+        let previous = null;
+        for (let t=0.15;t<=REACH;t+=0.05) {
+          const x = Math.floor(player.x + dir.x*t);
+          const y = Math.floor(player.y + jump + dir.y*t);
+          const z = Math.floor(player.z + dir.z*t);
+          if (get(x,y,z) != null) return {x,y,z,previous};
+          previous = {x,y,z};
+        }
+        return null;
+      }
+
+      function updateHotbar() {
+        hotbar.innerHTML = "";
+        materials.forEach((m,i) => {
+          const el = document.createElement("div");
+          el.className = "slot" + (i === selected ? " selected" : "");
+          el.textContent = `${i+1} · ${m.name}`;
+          hotbar.append(el);
+        });
+      }
+      updateHotbar();
+
+      function begin() {
+        started = true;
+        overlay.style.display = "none";
+        canvas.requestPointerLock?.();
+        lastTime = performance.now();
+      }
+      button.addEventListener("click",begin);
+      document.addEventListener("pointerlockchange", () => {
+        if (!document.pointerLockElement && started) {
+          started = false;
+          overlay.style.display = "grid";
+          button.textContent = "Продолжить";
+        }
+      });
+      document.addEventListener("mousemove", e => {
+        if (!started || document.pointerLockElement !== canvas) return;
+        yaw += e.movementX * 0.0025;
+        pitch = Math.max(-1.45,Math.min(1.45,pitch - e.movementY * 0.0025));
+      });
+      document.addEventListener("contextmenu", e => e.preventDefault());
+      document.addEventListener("mousedown", e => {
+        if (!started) return;
+        const hit = raycast();
+        if (!hit) return;
+        if (e.button === 0) set(hit.x,hit.y,hit.z,null);
+        if (e.button === 2 && hit.previous) {
+          const p = hit.previous;
+          const px = Math.floor(player.x), py = Math.floor(player.y+jump), pz = Math.floor(player.z);
+          if (!(p.x===px && p.z===pz && (p.y===py || p.y===py+1))) set(p.x,p.y,p.z,selected);
+        }
+      });
+      const keys = new Set();
+      document.addEventListener("keydown", e => {
+        keys.add(e.code);
+        if (/Digit[1-5]/.test(e.code)) {
+          selected = Number(e.code.slice(-1))-1; updateHotbar();
+        }
+        if (e.code === "Space" && jump === 0) vy = 5.2;
+        if (e.code === "Escape" && started) document.exitPointerLock?.();
+      });
+      document.addEventListener("keyup", e => keys.delete(e.code));
+      addEventListener("wheel", e => {
+        selected = (selected + (e.deltaY > 0 ? 1 : 4)) % 5;
+        updateHotbar();
+      }, { passive:true });
+
+      function solidAt(x,y,z) {
+        return get(Math.floor(x),Math.floor(y),Math.floor(z)) != null;
+      }
+      function collides(x,y,z) {
+        const r = 0.22;
+        for (const ox of [-r,r]) for (const oz of [-r,r]) {
+          if (solidAt(x+ox,y,z+oz) || solidAt(x+ox,y+1.35,z+oz)) return true;
+        }
+        return false;
+      }
+      function tick(now) {
+        const dt = Math.min((now-lastTime)/1000,0.05);
+        lastTime = now;
+        if (started) {
+          let forward = (keys.has("KeyW") ? 1 : 0) - (keys.has("KeyS") ? 1 : 0);
+          let side = (keys.has("KeyD") ? 1 : 0) - (keys.has("KeyA") ? 1 : 0);
+          const len = Math.hypot(forward,side) || 1;
+          forward /= len; side /= len;
+          const dx = (Math.sin(yaw)*forward + Math.cos(yaw)*side)*player.speed*dt;
+          const dz = (Math.cos(yaw)*forward - Math.sin(yaw)*side)*player.speed*dt;
+          if (!collides(player.x+dx,player.y+jump,player.z)) player.x += dx;
+          if (!collides(player.x,player.y+jump,player.z+dz)) player.z += dz;
+          vy -= 14*dt;
+          jump += vy*dt;
+          if (jump < 0) { jump = 0; vy = 0; }
+        }
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(render);
+      requestAnimationFrame(tick);
+    })();
+  </script>
+</body>
+</html>

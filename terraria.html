@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>3D Лабиринт</title>
+  <style>
+    body { margin: 0; overflow: hidden; background: #000; font-family: Arial, sans-serif; }
+    #ui {
+      position: absolute; top: 20px; left: 20px;
+      color: #fff; font-size: 20px; pointer-events: none;
+      text-shadow: 1px 1px 2px #000;
+    }
+    #overlay {
+      position: absolute; inset: 0; background: rgba(0,0,0,0.85);
+      color: #fff; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; cursor: pointer; text-align: center;
+    }
+    h1 { margin-bottom: 10px; color: #4caf50; }
+  </style>
+</head>
+<body>
+  <div id="ui">Найди зелёный портал!</div>
+  <div id="overlay">
+    <h1 id="title">3D Лабиринт</h1>
+    <p id="desc">Нажми, чтобы начать<br><br>WASD — ходить | Мышь — осматриваться</p>
+  </div>
+
+  <script src="https://cloudflare.com"></script>
+  <script>
+    // Карта лабиринта: 1 = стена, 0 = проход, 2 = старт, 3 = выход
+    const map = [,
+ ,
+ ,
+ ,
+ ,
+ ,
+ ,
+ ,
+ ,
+ ,
+      [1,1,1,1,1,1,1,1,1,1,1]
+    ];
+
+    const CELL_SIZE = 4;
+    const WALL_HEIGHT = 3.5;
+
+    // Сцена, камера, рендер
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x050510, 0.06); // Туман для атмосферы
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    // Освещение и фонарик игрока
+    scene.add(new THREE.AmbientLight(0xffffff, 0.25));
+    const flashlight = new THREE.PointLight(0xffeedd, 1.2, 18);
+    camera.add(flashlight);
+    scene.add(camera);
+
+    // Пол и потолок
+    const size = map.length * CELL_SIZE;
+    const floor = new THREE.Mesh(
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshStandardMaterial({ color: 0x222222 })
+    );
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.set(size / 2 - CELL_SIZE / 2, 0, size / 2 - CELL_SIZE / 2);
+    scene.add(floor);
+
+    const ceiling = new THREE.Mesh(
+      new THREE.PlaneGeometry(size, size),
+      new THREE.MeshStandardMaterial({ color: 0x111118 })
+    );
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.set(size / 2 - CELL_SIZE / 2, WALL_HEIGHT, size / 2 - CELL_SIZE / 2);
+    scene.add(ceiling);
+
+    // Построение стен и портала выхода
+    const wallGeo = new THREE.BoxGeometry(CELL_SIZE, WALL_HEIGHT, CELL_SIZE);
+    const wallMat = new THREE.MeshStandardMaterial({ color: 0x4a5568 });
+    let exitPos = new THREE.Vector3();
+    let exitMesh;
+
+    for (let z = 0; z < map.length; z++) {
+      for (let x = 0; x < map[z].length; x++) {
+        const posX = x * CELL_SIZE;
+        const posZ = z * CELL_SIZE;
+
+        if (map[z][x] === 1) {
+          const wall = new THREE.Mesh(wallGeo, wallMat);
+          wall.position.set(posX, WALL_HEIGHT / 2, posZ);
+          scene.add(wall);
+        } else if (map[z][x] === 2) {
+          camera.position.set(posX, 1.6, posZ);
+        } else if (map[z][x] === 3) {
+          exitPos.set(posX, 1.5, posZ);
+          exitMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(1.5, 2.5, 1.5),
+            new THREE.MeshBasicMaterial({ color: 0x00ff66, wireframe: true })
+          );
+          exitMesh.position.copy(exitPos);
+          scene.add(exitMesh);
+
+          const exitLight = new THREE.PointLight(0x00ff66, 1.5, 10);
+          exitLight.position.copy(exitPos);
+          scene.add(exitLight);
+        }
+      }
+    }
+
+    // Управление
+    const overlay = document.getElementById('overlay');
+    const keys = {};
+    let yaw = 0, pitch = 0, won = false;
+
+    overlay.addEventListener('click', () => {
+      if (won) location.reload();
+      else document.body.requestPointerLock();
+    });
+
+    document.addEventListener('pointerlockchange', () => {
+      if (!won) overlay.style.display = document.pointerLockElement ? 'none' : 'flex';
+    });
+
+    document.addEventListener('mousemove', (e) => {
+      if (!document.pointerLockElement) return;
+      yaw -= e.movementX * 0.002;
+      pitch = Math.max(-1.4, Math.min(1.4, pitch - e.movementY * 0.002));
+      camera.rotation.order = 'YXZ';
+      camera.rotation.y = yaw;
+      camera.rotation.x = pitch;
+    });
+
+    document.addEventListener('keydown', (e) => keys[e.code] = true);
+    document.addEventListener('keyup', (e) => keys[e.code] = false);
+
+    // Проверка столкновений со стенами
+    function canMove(newX, newZ) {
+      const margin = 0.7; // Радиус игрока
+      const points = [
+        [newX - margin, newZ - margin],
+        [newX + margin, newZ - margin],
+        [newX - margin, newZ + margin],
+        [newX + margin, newZ + margin]
+      ];
+      for (let [px, pz] of points) {
+        const gridX = Math.round(px / CELL_SIZE);
+        const gridZ = Math.round(pz / CELL_SIZE);
+        if (map[gridZ] && map[gridZ][gridX] === 1) return false;
+      }
+      return true;
+    }
+
+    // Игровой цикл
+    function animate() {
+      requestAnimationFrame(animate);
+
+      if (exitMesh) exitMesh.rotation.y += 0.02;
+
+      if (document.pointerLockElement && !won) {
+        const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+        const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+        const speed = 0.12;
+        let moveX = 0, moveZ = 0;
+
+        if (keys['KeyW']) { moveX += forward.x * speed; moveZ += forward.z * speed; }
+        if (keys['KeyS']) { moveX -= forward.x * speed; moveZ -= forward.z * speed; }
+        if (keys['KeyD']) { moveX += right.x * speed; moveZ += right.z * speed; }
+        if (keys['KeyA']) { moveX -= right.x * speed; moveZ -= right.z * speed; }
+
+        // Раздельная проверка по X и Z для скольжения вдоль стен
+        if (canMove(camera.position.x + moveX, camera.position.z)) camera.position.x += moveX;
+        if (canMove(camera.position.x, camera.position.z + moveZ)) camera.position.z += moveZ;
+
+        // Проверка победы
+        if (camera.position.distanceTo(exitPos) < 1.8) {
+          won = true;
+          document.exitPointerLock();
+          document.getElementById('title').innerText = 'Победа! Вы нашли выход!';
+          document.getElementById('desc').innerText = 'Нажмите, чтобы сыграть снова';
+          overlay.style.display = 'flex';
+        }
+      }
+
+      renderer.render(scene, camera);
+    }
+    animate();
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
